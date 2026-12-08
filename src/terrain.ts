@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import {loadMapImage} from './map-tiles';
+import {tileXY,tileGeo,type MapStyle} from './basemaps';
+export {tileXY,tileGeo} from './basemaps';
 import {fromGeo,toGeo,regionWidth,type Region} from './geography';
 // Terrarium RGB decoding and Mercator projection adapted from Visual Sensor Studio.
 export function decodeHeight(r:number,g:number,b:number){return r*256+g+b/256-32768}
-export function tileXY(lat:number,lon:number,z:number){const n=2**z,p=Math.max(-85.05112878,Math.min(85.05112878,lat))*Math.PI/180;return{x:(lon+180)/360*n,y:(1-Math.asinh(Math.tan(p))/Math.PI)*n/2}}
-export function tileGeo(x:number,y:number,z:number){const n=2**z;return{lon:x/n*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*y/n)))*180/Math.PI}}
 type Tile={x:number;y:number;z:number;key:string};
 type Entry={mesh:THREE.Mesh;heights:Float32Array};
 const N=32;
@@ -20,10 +20,11 @@ export class Terrain {
  private generation=0;
  private last=-Infinity;
  private region:Region;
+ private style:MapStyle='auto';
  constructor(region:Region){this.region={...region}}
- reset(region:Region){this.generation++;for(const p of this.pending.values())p.abort();this.pending.clear();for(const e of this.entries.values())this.dispose(e);this.entries.clear();this.failed.clear();this.wanted.clear();this.queue=[];this.region={...region};this.last=-Infinity;}
+ reset(region:Region,style:MapStyle=this.style){this.style=style;this.generation++;for(const p of this.pending.values())p.abort();this.pending.clear();for(const e of this.entries.values())this.dispose(e);this.entries.clear();this.failed.clear();this.wanted.clear();this.queue=[];this.region={...region};this.last=-Infinity;}
  private dispose(e:Entry){this.group.remove(e.mesh);e.mesh.geometry.dispose();const mat=e.mesh.material as THREE.MeshStandardMaterial;mat.map?.dispose();mat.dispose()}
- get status(){return this.entries.size+' terrain tiles • '+(this.pending.size+this.queue.length)+' loading'+(this.failed.size?' • '+this.failed.size+' unavailable':'')}
+ get status(){const textured=[...this.entries.values()].filter(e=>(e.mesh.material as THREE.MeshStandardMaterial).map).length;return textured+'/'+this.entries.size+' textured • '+this.entries.size+' terrain tiles • '+(this.pending.size+this.queue.length)+' loading'+(this.failed.size?' • '+this.failed.size+' unavailable':'')}
  update(x:number,y:number,distance:number,now:number){if(now-this.last<350)return;this.last=now;const radius=regionWidth(this.region)/2;const scale=Math.min(1,radius/Math.max(1,Math.hypot(x,y)));const g=toGeo(this.region,x*scale,y*scale);const z=distance>30000?Math.max(2,Math.min(7,Math.floor(Math.log2(40075016.686*Math.cos(this.region.lat*Math.PI/180)/(regionWidth(this.region)*10/3))))):distance>9000?9:distance>3000?10:12;const center=tileXY(g.lat,g.lon,z);const tiles:Tile[]=[];
  // Coarse region overview plus a 3x3 camera neighborhood. No unbounded tile requests.
  const overviewZoom=Math.max(2,Math.min(7,Math.floor(Math.log2(40075016.686*Math.cos(this.region.lat*Math.PI/180)/(regionWidth(this.region)*10/3)))));const overview=tileXY(this.region.lat,this.region.lon,overviewZoom);
@@ -39,5 +40,5 @@ export class Terrain {
  const pos:number[]=[],colors:number[]=[],indices:number[]=[],uv:number[]=[];const heights=new Float32Array((N+1)**2);
  for(let j=0;j<=N;j++)for(let i=0;i<=N;i++){const u=i/N,v=j/N,px=Math.min(c.width-1,Math.floor(u*c.width)),py=Math.min(c.height-1,Math.floor(v*c.height)),k=(py*c.width+px)*4;const raw=decodeHeight(pixels[k],pixels[k+1],pixels[k+2]);const h=raw<=-32767?0:Math.max(0,raw);heights[j*(N+1)+i]=h;const geo=tileGeo(t.x+u,t.y+v,t.z),p=fromGeo(this.region,geo.lat,geo.lon);pos.push(p.x,h/10,p.y);uv.push(u,1-v);const color=new THREE.Color(h<1?0x254b65:h<150?0x52754b:h<700?0x76845a:h<2000?0x9b896b:0xb9b6ac);colors.push(color.r,color.g,color.b)}
  for(let j=0;j<N;j++)for(let i=0;i<N;i++){const a=j*(N+1)+i,b=a+1,c=a+N+1,d=c+1;indices.push(a,c,b,b,c,d)}
- const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geom.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geom.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geom.setIndex(indices);geom.computeVertexNormals();const mat=new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:1,polygonOffset:true,polygonOffsetFactor:-t.z,polygonOffsetUnits:-t.z});const mesh=new THREE.Mesh(geom,mat);mesh.renderOrder=t.z;try{const image=await loadMapImage(t.z,t.x,t.y);if(!signal.aborted){const texture=new THREE.Texture(image);texture.colorSpace=THREE.SRGBColorSpace;texture.needsUpdate=true;mat.map=texture;mat.vertexColors=false;mat.needsUpdate=true;}}catch{/* elevation colors remain available */}return{mesh,heights}}
+ const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geom.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geom.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geom.setIndex(indices);geom.computeVertexNormals();const mat=new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:1,polygonOffset:true,polygonOffsetFactor:-t.z,polygonOffsetUnits:-t.z});const mesh=new THREE.Mesh(geom,mat);mesh.renderOrder=t.z;try{const image=await loadMapImage(t.z,t.x,t.y,this.style,true);if(!signal.aborted){const texture=new THREE.Texture(image);texture.colorSpace=THREE.SRGBColorSpace;texture.needsUpdate=true;mat.map=texture;mat.vertexColors=false;mat.needsUpdate=true;}}catch{/* elevation colors remain available */}return{mesh,heights}}
 }
