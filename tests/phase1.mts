@@ -18,3 +18,6 @@ const circular=new Sim(1000);assert.ok(circular.add());const edge=circular.plane
 
 import {offlineIncome,AwayClock} from '../src/offline.ts';
 assert.ok(Math.abs(offlineIncome(23.76,0,3600000).earned-712.8)<1e-8);assert.equal(offlineIncome(24,0,36000000).earned,5760);assert.equal(offlineIncome(24,1000,0).earned,0);const clock=new AwayClock();clock.hide(1000);clock.hide(2000);assert.equal(clock.resume(61000,24)?.earned,12);assert.equal(clock.resume(62000,24),null);console.log('Offline income cap and duplicate resume protection passed');
+
+import {mapTileURL,mapStyle,STYLES} from '../src/basemaps.ts';
+assert.equal(mapTileURL(8,61,105),'https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/8/105/61');assert.ok(mapTileURL(8,61,105,'auto',true).includes('/World_Imagery/'));assert.equal(mapStyle('carto'),'auto');for(const style of STYLES)assert.ok(!mapTileURL(8,61,105,style).includes('cartocdn'));console.log('Basemap selection and ArcGIS tile order passed');
