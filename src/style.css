@@ -19,3 +19,5 @@
 @media(max-width:430px){.operation-tools button{font-size:11px}.aircraft-tools{grid-template-columns:36px minmax(0,1fr) 36px 36px 36px}nav button{font-size:10px;overflow-wrap:anywhere}}
 
 #aircraft-markers:not(.selectable) .plane-marker{pointer-events:none}
+
+#performance-warning{position:absolute;left:8px;right:8px;bottom:8px;z-index:5;background:#3a2814ee;color:#ffe3a4;border:1px solid #e2aa53;border-radius:8px;padding:9px;font-size:12px;pointer-events:none}#performance-warning[hidden]{display:none}#max-quality{display:block;width:100%;padding:8px;background:#17233b;color:#e0e9fa;border:1px solid #354d70;border-radius:8px;font-size:16px}.operation-tools button:last-child{grid-column:span 2}
