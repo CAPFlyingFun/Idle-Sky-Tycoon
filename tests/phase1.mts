@@ -54,3 +54,8 @@ const small={lat:30.4213,lon:-87.2169,radiusMi:10};assert.ok(fullZoom(small,terr
 for(let q=2;q<=8;q++){const a=terrainProfile(q-1),b=terrainProfile(q);assert.ok(b.texelRatio<a.texelRatio&&b.lodBudget>a.lodBudget&&b.fullBudget>a.fullBudget);}
 console.log('Terrain LOD: no overlaps, no holes, Full detail scales with quality (Q1–Q8 Full zooms: '+zs.join(',')+')');
 }
+
+import {groundStyle,usesImagery,GROUND_STYLES,GROUND_LABELS} from '../src/ground-style.ts';
+assert.deepEqual([...GROUND_STYLES],['satellite','detail','textures','colours']);assert.equal(groundStyle(undefined),'satellite');assert.equal(groundStyle('bogus'),'satellite');assert.equal(groundStyle('colours'),'colours');
+assert.ok(usesImagery('satellite')&&usesImagery('detail')&&!usesImagery('textures')&&!usesImagery('colours'),'painted styles must not download satellite photos');for(const s of GROUND_STYLES)assert.ok(GROUND_LABELS[s]);
+console.log('Ground styles: saved setting fallback and photo-free painted styles passed');

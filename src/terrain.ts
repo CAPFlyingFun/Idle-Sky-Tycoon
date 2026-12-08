@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { loadMapImage } from './map-tiles';
 import { tileGeo, type MapStyle } from './basemaps';
 export { tileXY, tileGeo } from './basemaps';
-import { fromGeo, regionWidth, type Region } from './geography';
+import { fromGeo, type Region } from './geography';
+import {
+  type GroundStyle, usesImagery, groundUniforms, GROUND_VERTEX, GROUND_VERTEX_MAIN, GROUND_FRAGMENT, GROUND_FRAGMENT_MAIN,
+} from './ground-style';
 import {
   type TileId, type Bounds, tileKey, parentOf, regionRoots, fullZoom, selectSplits,
   uniformSplits, desiredTiles, drawnTiles, terrainProfile, tileBounds, MAX_ZOOM, ELEVATION_MAX_ZOOM,
@@ -35,22 +38,31 @@ type Entry = {
 
 // Shared shader patch: geometry morphs from the parent's surface and imagery
 // cross-fades from the parent's texture, so detail sharpens instead of popping.
-function morphShader(mat: THREE.MeshStandardMaterial, fade: Fade) {
+// The chosen ground style (ground-style.ts) then paints or details the colour.
+function morphShader(mat: THREE.MeshStandardMaterial, fade: Fade, style: GroundStyle, anisotropy: number) {
+  const defines: Record<string, string> = {};
+  if (style === 'textures') defines.GROUND_TEXTURES = '';
+  if (style === 'colours') defines.GROUND_COLOURS = '';
+  if (style === 'detail') defines.GROUND_DETAIL = '';
+  Object.assign(mat, { defines }); // material defines pick the ground style's shader path
+  const ground = groundUniforms(style, anisotropy);
   mat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, {
+    Object.assign(shader.uniforms, ground, {
       uMix: fade.mix, uParentMap: fade.parentMap, uParentOffset: fade.parentOffset, uParentScale: fade.parentScale,
     });
-    shader.vertexShader = 'attribute float parentY;\nuniform float uMix;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y = mix(parentY, transformed.y, uMix);');
+    shader.vertexShader = 'attribute float parentY;\nuniform float uMix;' + GROUND_VERTEX + '\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\ntransformed.y = mix(parentY, transformed.y, uMix);' + GROUND_VERTEX_MAIN);
     shader.fragmentShader =
       'uniform float uMix; uniform sampler2D uParentMap; uniform vec2 uParentOffset; uniform float uParentScale;\n' +
+      GROUND_FRAGMENT + '\n' +
       shader.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP
   vec4 fine = texture2D(map, vMapUv);
   vec4 coarse = texture2D(uParentMap, uParentOffset + vMapUv * uParentScale);
   diffuseColor *= mix(coarse, fine, uMix);
-#endif`);
+#endif` + GROUND_FRAGMENT_MAIN);
   };
-  mat.customProgramCacheKey = () => 'terrain-morph-1';
+  mat.customProgramCacheKey = () => 'terrain-morph-2-' + style;
 }
 
 export class Terrain {
@@ -73,6 +85,7 @@ export class Terrain {
   private quality = 1;
   private full = false;
   private flat = false;
+  private ground: GroundStyle = 'satellite';
   private maxAnisotropy = 1;
   private frustum = new THREE.Frustum();
   private box = new THREE.Box3();
@@ -100,6 +113,12 @@ export class Terrain {
   }
   private get anisotropy() {
     return Math.min(this.maxAnisotropy, terrainProfile(this.quality).anisotropy);
+  }
+  /** Switch ground style (satellite, satellite + detail, painted textures, solid colours). */
+  setGround(style: GroundStyle) {
+    if (style === this.ground) return;
+    this.ground = style;
+    this.reset(this.region);
   }
   configure(full: boolean, flat: boolean) {
     if (this.full === full && this.flat === flat) return;
@@ -261,7 +280,7 @@ export class Terrain {
     for (let p = e.tile; p.z > 0 && !a; ) { p = parentOf(p); a = this.entries.get(tileKey(p)); }
     const parentY = e.mesh.geometry.getAttribute('parentY') as THREE.BufferAttribute;
     const parentMap = (a?.mesh.material as THREE.MeshStandardMaterial | undefined)?.map;
-    if (!a || !mat.map || !parentMap) {
+    if (!a) {
       e.fade.mix.value = 1;
       return;
     }
@@ -274,9 +293,11 @@ export class Terrain {
       parentY.setX(i, i >= (e.n + 1) ** 2 ? h - skirt : h);
     }
     parentY.needsUpdate = true;
-    e.fade.parentMap.value = parentMap;
-    e.fade.parentScale.value = 1 / f;
-    e.fade.parentOffset.value.set(ox, 1 - oy - 1 / f);
+    if (parentMap && mat.map) {
+      e.fade.parentMap.value = parentMap;
+      e.fade.parentScale.value = 1 / f;
+      e.fade.parentOffset.value.set(ox, 1 - oy - 1 / f);
+    }
     e.fade.mix.value = 0;
   }
 
@@ -398,6 +419,7 @@ export class Terrain {
         const a = j * (n + 1) + i, b2 = a + 1, c = a + n + 1, d = c + 1;
         indices.push(a, c, b2, b2, c, d);
       }
+    const surface = indices.length;
     for (let s = 0; s < edge; s++) {
       const a = border[s], b2 = border[(s + 1) % edge], sa = verts + s, sb = verts + ((s + 1) % edge);
       indices.push(a, sa, b2, b2, sa, sb);
@@ -407,18 +429,26 @@ export class Terrain {
     geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geom.setAttribute('parentY', new THREE.BufferAttribute(parentY, 1));
-    geom.setIndex(indices);
+    // Normals from the visible surface only (skirt walls would tilt the edge
+    // normals, darkening tile borders and reading as steep slopes), then the
+    // skirt vertices borrow their edge vertex's normal.
+    geom.setIndex(indices.slice(0, surface));
     geom.computeVertexNormals();
+    const normals = geom.getAttribute('normal') as THREE.BufferAttribute;
+    border.forEach((src, s) => normals.setXYZ(verts + s, normals.getX(src), normals.getY(src), normals.getZ(src)));
+    geom.setIndex(indices);
     geom.computeBoundingSphere();
     const fade: Fade = {
       mix: { value: 1 }, parentMap: { value: null }, parentOffset: { value: new THREE.Vector2() }, parentScale: { value: 1 },
     };
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
-    morphShader(mat, fade);
+    const style = this.ground, photo = usesImagery(style);
+    // Painted styles colour the ground in the shader, so no vertex colours.
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: photo, side: THREE.DoubleSide, roughness: 1 });
+    morphShader(mat, fade, style, this.anisotropy);
     const mesh = new THREE.Mesh(geom, mat);
     mesh.visible = false;
     mesh.userData.skirt = skirt;
-    try {
+    if (photo) try {
       const image = await loadMapImage(t.z, t.x, t.y, this.style, true);
       if (!signal.aborted) {
         const texture = new THREE.Texture(image);
