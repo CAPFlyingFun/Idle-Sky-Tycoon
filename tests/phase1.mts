@@ -21,3 +21,6 @@ assert.ok(Math.abs(offlineIncome(23.76,0,3600000).earned-712.8)<1e-8);assert.equ
 
 import {mapTileURL,mapStyle,STYLES} from '../src/basemaps.ts';
 assert.equal(mapTileURL(8,61,105),'https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/8/105/61');assert.ok(mapTileURL(8,61,105,'auto',true).includes('/World_Imagery/'));assert.equal(mapStyle('carto'),'auto');for(const style of STYLES)assert.ok(!mapTileURL(8,61,105,style).includes('cartocdn'));console.log('Basemap selection and ArcGIS tile order passed');
+
+import {placeLabel,overlaps,type LabelRect} from '../src/label-layout.ts';
+const occupied:LabelRect[]=[];for(let i=0;i<10;i++){const r=placeLabel(160,90,110,24,320,180,occupied);if(r){assert.ok(r.x>=0&&r.y>=0&&r.x+r.w<=320&&r.y+r.h<=180);assert.ok(!occupied.some(o=>overlaps(o,r)));occupied.push(r);}}assert.ok(occupied.length>1&&occupied.length<10);assert.ok(placeLabel(0,0,110,24,320,180,[],true));assert.equal(placeLabel(0,0,110,24,80,20,[]),null);console.log('Aircraft label layout passed');
