@@ -8,3 +8,6 @@ const legacy={...a,x:600,y:400,z:1,goalZ:.5,homeZ:1.5,upgradeLevels:undefined};c
 a.homeZ=a.goalZ=MIN_ALT;a.hold=180;
 for(let i=0;i<400;i++){s.step();for(const q of s.planes){assert.ok(Number.isFinite(q.z));assert.ok(q.z>=MIN_ALT-1e-8&&q.z<=MAX_ALT+1e-8);assert.ok(q.x>=0&&q.x<W&&q.y>=0&&q.y<H);}for(const w of s.wakes)assert.ok(w.z>=0);}
 console.log('World coordinates, upgrade isolation, migration and flight bounds passed');
+
+import {toGeo,fromGeo,regionWidth,normalizeRegion} from '../src/geography.ts';
+const region={lat:30.42,lon:-87.21,radiusMi:200};assert.ok(Math.abs(regionWidth(region)-64373.76)<1e-8);for(const [x,y] of [[0,0],[10000,10000],[-20000,5000],[0,-32000]]){const g=toGeo(region,x,y),p=fromGeo(region,g.lat,g.lon);assert.ok(Math.abs(p.x-x)<1e-6&&Math.abs(p.y-y)<1e-6);}assert.equal(normalizeRegion({...region,radiusMi:300}).radiusMi,200);console.log('Geographic projection round trips passed');

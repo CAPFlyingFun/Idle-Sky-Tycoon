@@ -1,0 +1,11 @@
+export interface Region {lat:number;lon:number;radiusMi:number}
+export const DEFAULT_REGION:Region={lat:30.4213,lon:-87.2169,radiusMi:200};
+const R=6371008.8, rad=Math.PI/180;
+export function normalizeRegion(r:Region):Region{return {lat:Number.isFinite(r.lat)?Math.max(-85,Math.min(85,r.lat)):DEFAULT_REGION.lat,lon:Number.isFinite(r.lon)?((r.lon+180)%360+360)%360-180:DEFAULT_REGION.lon,radiusMi:Number.isFinite(r.radiusMi)?Math.max(5,Math.min(200,r.radiusMi)):200}}
+export function regionWidth(r:Region){return r.radiusMi*1609.344*2/10}
+// Azimuthal equidistant local projection: east and south in compressed metres.
+export function toGeo(r:Region,x:number,y:number){const d=Math.hypot(x,y)*10/R;if(!d)return {lat:r.lat,lon:r.lon};const b=Math.atan2(x,-y),p=r.lat*rad,l=r.lon*rad;const p2=Math.asin(Math.sin(p)*Math.cos(d)+Math.cos(p)*Math.sin(d)*Math.cos(b));const l2=l+Math.atan2(Math.sin(b)*Math.sin(d)*Math.cos(p),Math.cos(d)-Math.sin(p)*Math.sin(p2));return {lat:p2/rad,lon:((l2/rad+180)%360+360)%360-180}}
+export function fromGeo(r:Region,lat:number,lon:number){const p=r.lat*rad,q=lat*rad,dl=(lon-r.lon)*rad;const a=Math.sin((q-p)/2)**2+Math.cos(p)*Math.cos(q)*Math.sin(dl/2)**2;const d=2*Math.asin(Math.sqrt(Math.min(1,a)))*R/10;const b=Math.atan2(Math.sin(dl)*Math.cos(q),Math.cos(p)*Math.sin(q)-Math.sin(p)*Math.cos(q)*Math.cos(dl));return{x:d*Math.sin(b),y:-d*Math.cos(b)}}
+export function loadRegion():Region{try{const s=localStorage.getItem('idle-sky-region');return s?normalizeRegion(JSON.parse(s)):{...DEFAULT_REGION}}catch{return {...DEFAULT_REGION}}}
+export function saveRegion(r:Region){try{localStorage.setItem('idle-sky-region',JSON.stringify(normalizeRegion(r)))}catch{}}
+export async function searchPlaces(query:string):Promise<{name:string;lat:number;lon:number}[]>{const q=query.trim();if(!q)return [];const url=new URL('https://geocoding-api.open-meteo.com/v1/search');url.search=new URLSearchParams({name:q,count:'8',language:'en',format:'json'}).toString();const response=await fetch(url,{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error('Search failed');const data=await response.json();return (data.results??[]).filter((p:any)=>Number.isFinite(p.latitude)&&Number.isFinite(p.longitude)).map((p:any)=>({name:[p.name,p.admin1,p.country].filter(Boolean).join(', '),lat:p.latitude,lon:p.longitude}));}
