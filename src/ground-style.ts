@@ -9,7 +9,7 @@
 //              base + accent palette, patterned with noise
 //
 // The painting rules are the same for every painted style, so they match:
-//   water at sea level, sand from 0–2 m (and on low flat ground near it),
+//   water at sea level, sand from 0–2 m (and on low flat ground up to ~6 m),
 //   grass with forest patches, soil on slopes, rock on steep/high ground,
 //   snow on the peaks.
 import * as THREE from 'three';
@@ -68,15 +68,25 @@ export function groundUniforms(style: GroundStyle, anisotropy: number) {
 
 export const GROUND_VERTEX = `
 varying vec3 vGroundW;
-varying vec3 vGroundN;`;
+varying vec3 vGroundN;
+varying vec2 vGroundUv;`;
 export const GROUND_VERTEX_MAIN = `
 vGroundW = (modelMatrix * vec4(transformed, 1.0)).xyz;
-vGroundN = normalize(mat3(modelMatrix) * objectNormal);`;
+vGroundN = normalize(mat3(modelMatrix) * objectNormal);
+vGroundUv = uv;`;
 
 // Fragment helpers. World units are 10 m; vGroundW.y * 10.0 is metres above sea level.
 export const GROUND_FRAGMENT = `
 varying vec3 vGroundW;
 varying vec3 vGroundN;
+varying vec2 vGroundUv;
+#ifdef GROUND_HEIGHTMAP
+uniform sampler2D uHeightMap;
+// Metres above sea level from the tile's smooth height map (129 samples, edge-aligned).
+float groundHeight() { return texture2D(uHeightMap, (vec2(vGroundUv.x, 1.0 - vGroundUv.y) * 128.0 + 0.5) / 129.0).r; }
+#else
+float groundHeight() { return vGroundW.y * 10.0; }
+#endif
 uniform vec3 c_sand0, c_sand1, c_grass0, c_grass1, c_forest0, c_forest1, c_soil0, c_soil1,
   c_rock0, c_rock1, c_snow0, c_snow1, c_water0, c_water1;
 #if defined(GROUND_TEXTURES) || defined(GROUND_DETAIL)
@@ -92,9 +102,9 @@ float gFbm(vec2 p) { return gNoise(p) * 0.5 + gNoise(p * 2.03 + 11.7) * 0.3 + gN
 
 // How much of each kind of ground is here (applied in order, later wins).
 struct GroundMix { float forest; float soil; float rock; float snow; float sand; float water; };
-GroundMix groundMix(vec3 w, vec3 n) {
-  float h = w.y * 10.0, ny = clamp(n.y, 0.0, 1.0);
-  float macro = gFbm(w.xz / 900.0), local = gFbm(w.xz / 40.0 + 7.0);
+GroundMix groundMix(vec3 w, vec3 n, float h) {
+  float ny = clamp(n.y, 0.0, 1.0);
+  float macro = gFbm(w.xz / 900.0), local = gFbm(w.xz / 40.0 + 7.0), fine = gFbm(w.xz / 3.0 + 19.0);
   GroundMix m;
   m.forest = smoothstep(0.47, 0.6, macro) * (1.0 - smoothstep(1600.0, 2200.0, h));
   m.soil = smoothstep(0.97, 0.9, ny) * 0.8;
@@ -102,9 +112,11 @@ GroundMix groundMix(vec3 w, vec3 n) {
   m.snow = smoothstep(3000.0, 3400.0, h + (local - 0.5) * 600.0) * smoothstep(0.6, 0.8, ny);
   // Sand: 0–2 m everywhere, plus low flat ground near the water.
   float beach = 1.0 - smoothstep(1.5, 3.0, h + (local - 0.5) * 2.0);
-  float lowFlat = (1.0 - smoothstep(4.0, 10.0, h + (local - 0.5) * 4.0)) * smoothstep(0.996, 0.9995, ny) * 0.7;
+  float lowFlat = (1.0 - smoothstep(3.0, 6.0, h + (local - 0.5) * 2.0)) * smoothstep(0.996, 0.9995, ny) * 0.7;
   m.sand = max(beach, lowFlat);
-  m.water = 1.0 - smoothstep(0.05, 0.4, h);
+  // A little fine noise keeps the waterline natural instead of traced.
+  // (Only at the shore: open sea is exactly 0 m and must stay water.)
+  m.water = 1.0 - smoothstep(0.05, 0.35, h + (fine - 0.5) * 0.4 * smoothstep(0.0, 0.5, h));
   return m;
 }
 vec3 layer(vec3 grass, vec3 forest, vec3 soil, vec3 rock, vec3 snow, vec3 sand, vec3 water, GroundMix m) {
@@ -145,7 +157,7 @@ vec3 colouredGround(vec3 w, GroundMix m, float lvl) {
 export const GROUND_FRAGMENT_MAIN = `
 #if defined(GROUND_TEXTURES) || defined(GROUND_COLOURS) || defined(GROUND_DETAIL)
 {
-  GroundMix gm = groundMix(vGroundW, normalize(vGroundN));
+  GroundMix gm = groundMix(vGroundW, normalize(vGroundN), groundHeight());
   float lvl = groundLevel();
 #if defined(GROUND_TEXTURES)
   diffuseColor.rgb = paintedGround(vGroundW, gm, lvl);

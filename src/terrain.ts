@@ -24,7 +24,9 @@ type Fade = {
   parentMap: { value: THREE.Texture | null };
   parentOffset: { value: THREE.Vector2 };
   parentScale: { value: number };
+  heightMap: { value: THREE.DataTexture | null }; // smooth per-pixel heights for painting
 };
+const HEIGHT_RES = 128; // height-map cells per tile side (texture is HEIGHT_RES + 1 samples)
 type Entry = {
   tile: TileId;
   mesh: THREE.Mesh;
@@ -44,11 +46,13 @@ function morphShader(mat: THREE.MeshStandardMaterial, fade: Fade, style: GroundS
   if (style === 'textures') defines.GROUND_TEXTURES = '';
   if (style === 'colours') defines.GROUND_COLOURS = '';
   if (style === 'detail') defines.GROUND_DETAIL = '';
+  if (style !== 'satellite') defines.GROUND_HEIGHTMAP = '';
   Object.assign(mat, { defines }); // material defines pick the ground style's shader path
   const ground = groundUniforms(style, anisotropy);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, ground, {
       uMix: fade.mix, uParentMap: fade.parentMap, uParentOffset: fade.parentOffset, uParentScale: fade.parentScale,
+      uHeightMap: fade.heightMap,
     });
     shader.vertexShader = 'attribute float parentY;\nuniform float uMix;' + GROUND_VERTEX + '\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
@@ -149,6 +153,7 @@ export class Terrain {
     e.mesh.geometry.dispose();
     const mat = e.mesh.material as THREE.MeshStandardMaterial;
     mat.map?.dispose();
+    e.fade.heightMap.value?.dispose();
     mat.dispose();
   }
   private boundsOf(t: TileId) {
@@ -372,7 +377,9 @@ export class Terrain {
     const n = t.z <= 9 ? 32 : t.z <= 11 ? 24 : 16; // vertex spacing stays ≤ ~2 km
     const ez = Math.min(t.z, ELEVATION_MAX_ZOOM), ef = 2 ** (t.z - ez);
     const eTile = { x: Math.floor(t.x / ef), y: Math.floor(t.y / ef), z: ez };
-    const grid = this.flat ? null : await this.elevationTile(eTile, signal);
+    // Painted styles need real heights for their colours even when the ground is drawn flat.
+    const painted = this.ground !== 'satellite';
+    const grid = !this.flat || painted ? await this.elevationTile(eTile, signal) : null;
     const heights = new Float32Array((n + 1) ** 2);
     const verts = (n + 1) ** 2, edge = 4 * n; // grid vertices + one skirt vertex per border vertex
     const pos = new Float32Array((verts + edge) * 3), uv = new Float32Array((verts + edge) * 2);
@@ -383,7 +390,7 @@ export class Terrain {
       for (let i = 0; i <= n; i++) {
         const u = i / n, v = j / n, idx = j * (n + 1) + i;
         let h = 0;
-        if (grid) {
+        if (grid && !this.flat) {
           // Bilinear sample at the matching spot inside the elevation tile.
           const eu = ((t.x % ef) + u) / ef, ev = ((t.y % ef) + v) / ef;
           h = bilinear(grid, eu * 255, ev * 255);
@@ -400,15 +407,20 @@ export class Terrain {
     // Skirts: short walls hanging under each edge hide hairline cracks where
     // neighbouring tiles of different detail meet.
     const b = tileBounds(this.region, t);
-    const skirt = Math.min(300, b.size * 0.03) + 3;
+    const skirt = Math.min(150, b.size * 0.015) + 3;
     const border: number[] = [];
     for (let i = 0; i < n; i++) border.push(i); // top, left→right
     for (let j = 0; j < n; j++) border.push(j * (n + 1) + n); // right, top→bottom
     for (let i = n; i > 0; i--) border.push(n * (n + 1) + i); // bottom, right→left
     for (let j = n; j > 0; j--) border.push(j * (n + 1)); // left, bottom→top
+    // Flare each skirt slightly outward (under the neighbouring tile) so it also
+    // covers the hairline slivers where a curved tile edge meets a coarser,
+    // straighter neighbour — vertical skirts are invisible from straight above.
+    const cx = (b.minX + b.maxX) / 2, cz = (b.minY + b.maxY) / 2, flare = b.size * 0.004 + 0.5;
     border.forEach((src, s) => {
-      const dst = verts + s;
-      pos.set([pos[src * 3], pos[src * 3 + 1] - skirt, pos[src * 3 + 2]], dst * 3);
+      const dst = verts + s, ex = pos[src * 3], ez = pos[src * 3 + 2];
+      const d = Math.hypot(ex - cx, ez - cz) || 1;
+      pos.set([ex + ((ex - cx) / d) * flare, pos[src * 3 + 1] - skirt, ez + ((ez - cz) / d) * flare], dst * 3);
       uv.set([uv[src * 2], uv[src * 2 + 1]], dst * 2);
       colors.set([colors[src * 3], colors[src * 3 + 1], colors[src * 3 + 2]], dst * 3);
       parentY[dst] = parentY[src] - skirt;
@@ -422,7 +434,7 @@ export class Terrain {
     const surface = indices.length;
     for (let s = 0; s < edge; s++) {
       const a = border[s], b2 = border[(s + 1) % edge], sa = verts + s, sb = verts + ((s + 1) % edge);
-      indices.push(a, sa, b2, b2, sa, sb);
+      indices.push(a, b2, sa, b2, sb, sa); // front face outward, so a glimpse of skirt is lit like the ground
     }
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -440,7 +452,23 @@ export class Terrain {
     geom.computeBoundingSphere();
     const fade: Fade = {
       mix: { value: 1 }, parentMap: { value: null }, parentOffset: { value: new THREE.Vector2() }, parentScale: { value: 1 },
+      heightMap: { value: null },
     };
+    if (painted && grid) {
+      // Smooth height map (half floats, GPU-filtered) so coastlines and sand
+      // bands are traced per pixel instead of along triangle edges. Samples sit
+      // exactly on the tile edges so neighbouring tiles agree at the seam.
+      const r = HEIGHT_RES + 1, data = new Uint16Array(r * r);
+      for (let j = 0; j < r; j++)
+        for (let i = 0; i < r; i++) {
+          const eu = ((t.x % ef) + i / HEIGHT_RES) / ef, ev = ((t.y % ef) + j / HEIGHT_RES) / ef;
+          data[j * r + i] = THREE.DataUtils.toHalfFloat(bilinear(grid, eu * 255, ev * 255));
+        }
+      const map = new THREE.DataTexture(data, r, r, THREE.RedFormat, THREE.HalfFloatType);
+      map.minFilter = map.magFilter = THREE.LinearFilter;
+      map.needsUpdate = true;
+      fade.heightMap.value = map;
+    }
     const style = this.ground, photo = usesImagery(style);
     // Painted styles colour the ground in the shader, so no vertex colours.
     const mat = new THREE.MeshStandardMaterial({ vertexColors: photo, side: THREE.DoubleSide, roughness: 1 });
