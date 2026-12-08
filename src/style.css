@@ -4,3 +4,5 @@
 .money{font-variant-numeric:tabular-nums;letter-spacing:-.025em;font-size:clamp(16px,4vw,22px)}
 
 #terrain-credit{position:absolute;bottom:5px;left:5px;right:5px;font-size:10px;color:#d4e4ee;background:#0a1425c9;padding:5px 7px;border-radius:5px;pointer-events:none}#terrain-credit[hidden]{display:none}
+
+#map-credit{position:absolute;bottom:3px;left:5px;right:5px;text-align:center;font-size:10px;background:#0a1425c9;color:#d4e4ee;pointer-events:none}#map-credit[hidden]{display:none}#welcome{background:#101a2e;color:#e0e9fa;border:1px solid #354d70;border-radius:16px;padding:24px;width:min(340px,90vw);text-align:center}#welcome::backdrop{background:#050b17b3}#welcome button{width:100%;margin-top:8px}#offline-total{font-size:30px}
