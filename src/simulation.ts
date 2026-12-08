@@ -10,7 +10,8 @@ export const types=[{name:'Light Prop',cost:350,seats:4,speed:.75,wake:.4},{name
 export interface Plane {id:number;kind:number;x:number;y:number;z:number;heading:number;target:number;bank:number;speed:number;cruise:number;vision:number;seats:number;level:number;upgradeLevels?:number[];goalZ:number;homeZ:number;state:string;hold:number;driftX:number;driftY:number;exposure:number}
 export interface Wake{x:number;y:number;z:number;heading:number;age:number;power:number;owner:number;side:number}
 export class Sim{
- constructor(public radius=0){}
+ public radius:number;
+ constructor(radius=0){this.radius=radius;}
  get width(){return this.radius?this.radius*2:W}
  get height(){return this.radius?this.radius*2:H}
  private diff(a:number,b:number,w:number){return this.radius?a-b:delta(a,b,w)}
