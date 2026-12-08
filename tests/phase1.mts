@@ -28,3 +28,29 @@ const occupied:LabelRect[]=[];for(let i=0;i<10;i++){const r=placeLabel(160,90,11
 import {RollingFPS,AdaptiveQuality,qualityValue} from '../src/adaptive-quality.ts';
 const tally=new RollingFPS();let reading=tally.sample(0);for(let i=1;i<=300;i++)reading=tally.sample(i*5000/300);assert.equal(reading.ready,true);assert.ok(Math.abs(reading.fps-60)<1e-9);tally.reset();assert.equal(tally.sample(80000).ready,false);
 const adaptive=new AdaptiveQuality();for(let t=0;t<=5000;t+=250)adaptive.update(t,60,60,false,true,8,true);assert.equal(adaptive.quality,2);adaptive.update(5250,45,9,false,true,8,true);assert.equal(adaptive.emergency,true);assert.equal(adaptive.quality,1);for(let t=5500;t<=10750;t+=250)adaptive.update(t,20,20,false,true,8,true);assert.equal(adaptive.emergency,false);assert.equal(adaptive.quality,1);assert.equal(qualityValue(99),8);assert.equal(offlineIncome(66.2,0,3000,true).earned,0);assert.ok(Math.abs(offlineIncome(66.2,0,3000).earned-1.655)<1e-9);console.log('Rolling FPS, emergency recovery and update reload earnings passed');
+
+import {regionRoots,rootZoom,fullZoom,selectSplits,uniformSplits,desiredTiles,drawnTiles,tileKey,parseKey,isAncestor,terrainProfile,MAX_ZOOM} from '../src/terrain-lod.ts';
+{
+const pensacola={lat:30.4213,lon:-87.2169,radiusMi:200},roots=regionRoots(pensacola);
+assert.ok(roots.length>=4&&roots.length<=40);assert.ok(roots.every(t=>t.z===rootZoom(pensacola)));
+// Distance LOD: deepest detail lands under the camera, within budget.
+const error=(t:{x:number;y:number;z:number})=>2**(t.z-8)*(t.z<15?4:0.5);
+const split=selectSplits(roots,error,120,MAX_ZOOM),want=desiredTiles(roots,split);
+const leaves=want.filter(t=>!split.has(tileKey(t)));assert.ok(leaves.length<=120);
+// Drawn tiles never overlap and never leave holes, whatever subset has loaded.
+for(const fraction of [0,0.3,0.7,1]){
+  const loaded=new Set(want.filter((t,i)=>t.z===roots[0].z||((i*7919)%100)/100<fraction).map(tileKey));
+  const drawn=drawnTiles(roots,split,k=>loaded.has(k)).map(parseKey);
+  for(let i=0;i<drawn.length;i++)for(let j=0;j<drawn.length;j++)if(i!==j)assert.ok(!isAncestor(drawn[i],drawn[j])&&tileKey(drawn[i])!==tileKey(drawn[j]),'overlapping terrain tiles');
+  // Area check: drawn tiles exactly tile the roots (sum of 4^-depth equals root count).
+  const area=drawn.reduce((s,t)=>s+4**-(t.z-roots[0].z),0);assert.ok(Math.abs(area-roots.length)<1e-9,'hole in terrain');
+}
+// Full region: uniform detail rises with quality and the loading total is fixed for a view.
+const zs=[1,2,3,4,5,6,7,8].map(q=>fullZoom(pensacola,terrainProfile(q).fullBudget));
+for(let i=1;i<zs.length;i++)assert.ok(zs[i]>=zs[i-1]);assert.ok(zs[7]>=10,'Full Q8 should reach z10+ for a 200 mi region, got '+zs[7]);
+const fullA=desiredTiles(roots,uniformSplits(pensacola,roots,zs[7])).length,fullB=desiredTiles(roots,uniformSplits(pensacola,roots,zs[7])).length;assert.equal(fullA,fullB);
+const small={lat:30.4213,lon:-87.2169,radiusMi:10};assert.ok(fullZoom(small,terrainProfile(8).fullBudget)>=14,'small regions get sharp Full detail');
+// Every quality level changes something visible.
+for(let q=2;q<=8;q++){const a=terrainProfile(q-1),b=terrainProfile(q);assert.ok(b.texelRatio<a.texelRatio&&b.lodBudget>a.lodBudget&&b.fullBudget>a.fullBudget);}
+console.log('Terrain LOD: no overlaps, no holes, Full detail scales with quality (Q1–Q8 Full zooms: '+zs.join(',')+')');
+}

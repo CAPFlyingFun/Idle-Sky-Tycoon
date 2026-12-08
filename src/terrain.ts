@@ -1,51 +1,452 @@
 import * as THREE from 'three';
-import {loadMapImage} from './map-tiles';
-import {tileXY,tileGeo,type MapStyle} from './basemaps';
-export {tileXY,tileGeo} from './basemaps';
-import {fromGeo,toGeo,regionWidth,type Region} from './geography';
+import { loadMapImage } from './map-tiles';
+import { tileGeo, type MapStyle } from './basemaps';
+export { tileXY, tileGeo } from './basemaps';
+import { fromGeo, regionWidth, type Region } from './geography';
+import {
+  type TileId, type Bounds, tileKey, parentOf, regionRoots, fullZoom, selectSplits,
+  uniformSplits, desiredTiles, drawnTiles, terrainProfile, tileBounds, MAX_ZOOM, ELEVATION_MAX_ZOOM,
+} from './terrain-lod';
+
 // Terrarium RGB decoding and Mercator projection adapted from Visual Sensor Studio.
-export function decodeHeight(r:number,g:number,b:number){return r*256+g+b/256-32768}
-type Tile={x:number;y:number;z:number;key:string};
-type Entry={mesh:THREE.Mesh;heights:Float32Array;tile:Tile;loadedAt:number};
-const N=32;
-function tileKey(x:number,y:number,z:number){return z+'/'+x+'/'+y}
-function wrappedX(x:number,z:number){const n=2**z;return ((x%n)+n)%n}
+export function decodeHeight(r: number, g: number, b: number) {
+  return r * 256 + g + b / 256 - 32768;
+}
+
+const FADE_MS = 5000; // visual sharpening time when a tile replaces its parent
+const MAX_REQUESTS = 6;
+
+type Fade = {
+  mix: { value: number };
+  parentMap: { value: THREE.Texture | null };
+  parentOffset: { value: THREE.Vector2 };
+  parentScale: { value: number };
+};
+type Entry = {
+  tile: TileId;
+  mesh: THREE.Mesh;
+  n: number; // grid cells per side
+  heights: Float32Array; // (n+1)² heights in metres, used to morph children
+  maxHeight: number;
+  fade: Fade;
+  shownAt: number; // -1 until first drawn
+  usedAt: number;
+};
+
+// Shared shader patch: geometry morphs from the parent's surface and imagery
+// cross-fades from the parent's texture, so detail sharpens instead of popping.
+function morphShader(mat: THREE.MeshStandardMaterial, fade: Fade) {
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, {
+      uMix: fade.mix, uParentMap: fade.parentMap, uParentOffset: fade.parentOffset, uParentScale: fade.parentScale,
+    });
+    shader.vertexShader = 'attribute float parentY;\nuniform float uMix;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y = mix(parentY, transformed.y, uMix);');
+    shader.fragmentShader =
+      'uniform float uMix; uniform sampler2D uParentMap; uniform vec2 uParentOffset; uniform float uParentScale;\n' +
+      shader.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP
+  vec4 fine = texture2D(map, vMapUv);
+  vec4 coarse = texture2D(uParentMap, uParentOffset + vMapUv * uParentScale);
+  diffuseColor *= mix(coarse, fine, uMix);
+#endif`);
+  };
+  mat.customProgramCacheKey = () => 'terrain-morph-1';
+}
+
 export class Terrain {
- readonly group=new THREE.Group();
- private entries=new Map<string,Entry>();
- private pending=new Map<string,AbortController>();
- private failed=new Map<string,number>();
- private wanted=new Set<string>();
- private queue:Tile[]=[];
- private generation=0;
- private last=-Infinity;
- private region:Region;
- private style:MapStyle='auto';private quality=1;private full=false;private flat=false;private baseKeys=new Set<string>();private desiredKeys=new Set<string>();
- get loading(){return this.pending.size+this.queue.length>0;}
- setQuality(q:number){if(q!==this.quality){this.quality=q;this.last=-Infinity;}}
- configure(full:boolean,flat:boolean){if(this.full===full&&this.flat===flat)return;this.full=full;this.flat=flat;this.reset(this.region);}
- constructor(region:Region){this.region={...region}}
- reset(region:Region,style:MapStyle=this.style){this.style=style;this.generation++;for(const p of this.pending.values())p.abort();this.pending.clear();for(const e of this.entries.values())this.dispose(e);this.entries.clear();this.failed.clear();this.wanted.clear();this.baseKeys.clear();this.desiredKeys.clear();this.queue=[];this.region={...region};this.last=-Infinity;}
- private dispose(e:Entry){this.group.remove(e.mesh);e.mesh.geometry.dispose();const mat=e.mesh.material as THREE.MeshStandardMaterial;mat.map?.dispose();mat.dispose()}
- get status(){const textured=[...this.entries.values()].filter(e=>(e.mesh.material as THREE.MeshStandardMaterial).map).length;return textured+'/'+this.entries.size+' textured • '+this.entries.size+' terrain tiles • '+(this.pending.size+this.queue.length)+' loading'+(this.failed.size?' • '+this.failed.size+' unavailable':'')}
- update(x:number,y:number,distance:number,now:number,aheadX=x,aheadY=y){this.updateBlend(now);if(now-this.last<350)return;this.last=now;const radius=regionWidth(this.region)/2;const base=Math.max(2,Math.min(12,Math.floor(Math.log2(40075016.686*Math.cos(this.region.lat*Math.PI/180)/(radius*20/4)))));const tiles:Tile[]=[];const add=(z:number,lat:number,lon:number,reach:number)=>{const c=tileXY(lat,lon,z);for(let dy=-reach;dy<=reach;dy++)for(let dx=-reach;dx<=reach;dx++){const tx=wrappedX(Math.floor(c.x)+dx,z),ty=Math.floor(c.y)+dy;if(ty<0||ty>=2**z)continue;const key=tileKey(tx,ty,z);if(!tiles.some(t=>t.key===key))tiles.push({x:tx,y:ty,z,key});}};
- // Entire region at a bounded uniform resolution; keep it resident.
- const lowBase=Math.max(2,base-1);add(lowBase,this.region.lat,this.region.lon,2);this.baseKeys=new Set(tiles.map(t=>t.key));if(this.quality>=2)add(base,this.region.lat,this.region.lon,3);if(this.full&&this.quality>=5)add(Math.min(15,base+1),this.region.lat,this.region.lon,6);
- if(!this.full&&this.quality>=2){const scale=Math.min(1,radius/Math.max(1,Math.hypot(x,y)));const g=toGeo(this.region,x*scale,y*scale);const target=Math.max(base,Math.min(Math.min(15,base+this.quality-1),Math.floor(Math.log2(4007501.6686*Math.cos(g.lat*Math.PI/180)/Math.max(100,distance*.7)))));for(let z=Math.max(base+1,target-3);z<=target;z++)add(z,g.lat,g.lon,1);if(target>base){const a=toGeo(this.region,aheadX,aheadY);add(target,a.lat,a.lon,1);}}
- this.desiredKeys=new Set(tiles.map(t=>t.key));this.wanted=new Set(this.desiredKeys);
- // Retain old detail until replacements arrive, within a bounded memory budget.
- for(const key of this.entries.keys())if(this.wanted.size<260)this.wanted.add(key);
- for(const [key,e] of this.entries)if(!this.wanted.has(key)){this.dispose(e);this.entries.delete(key)}
- for(const [key,p] of this.pending)if(!this.desiredKeys.has(key)){p.abort();this.pending.delete(key)}
- this.queue=tiles.filter(t=>!this.entries.has(t.key)&&!this.pending.has(t.key)&&(this.failed.get(t.key)??0)<now);
- if(!this.queue.length&&!this.pending.size&&[...this.entries.values()].every(e=>now-e.loadedAt>=5000)){for(const [key,e] of this.entries)if(!this.desiredKeys.has(key)){this.dispose(e);this.entries.delete(key)}}
-  this.pump();
- }
- private updateBlend(now:number){for(const entry of this.entries.values()){const t=entry.tile,mat=entry.mesh.material as THREE.MeshStandardMaterial;let parent=false;for(let z=t.z-1;z>=2;z--){const factor=2**(t.z-z);if(this.entries.has(tileKey(Math.floor(t.x/factor),Math.floor(t.y/factor),z))){parent=true;break;}}const opacity=parent?Math.min(1,Math.max(0,(now-entry.loadedAt)/5000)):1;mat.opacity=opacity;const fade=opacity<1;if(mat.transparent!==fade){mat.transparent=fade;mat.depthWrite=!fade;mat.needsUpdate=true;}}}
- private pump(){while(this.pending.size<6&&this.queue.length){const t=this.queue.shift()!;if(!this.wanted.has(t.key)||this.pending.has(t.key)||this.entries.has(t.key))continue;const controller=new AbortController(),gen=this.generation;this.pending.set(t.key,controller);void this.load(t,controller.signal).then(e=>{if(gen!==this.generation||!this.wanted.has(t.key)||controller.signal.aborted){this.dispose(e);return}this.entries.set(t.key,e);this.failed.delete(t.key);this.group.add(e.mesh)}).catch(()=>{if(gen===this.generation&&!controller.signal.aborted)this.failed.set(t.key,performance.now()+30000)}).finally(()=>{if(this.pending.get(t.key)===controller)this.pending.delete(t.key);if(gen===this.generation)this.pump()})}}
- private async load(t:Tile,signal:AbortSignal):Promise<Entry>{const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d')!;if(!this.flat){const response=await fetch('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/'+t.key+'.png',{signal});if(!response.ok)throw Error('Terrain unavailable');const bitmap=await createImageBitmap(await response.blob());ctx.drawImage(bitmap,0,0,256,256);bitmap.close();}const pixels=ctx.getImageData(0,0,c.width,c.height).data;
- const pos:number[]=[],colors:number[]=[],indices:number[]=[],uv:number[]=[];const heights=new Float32Array((N+1)**2);
- for(let j=0;j<=N;j++)for(let i=0;i<=N;i++){const u=i/N,v=j/N,px=Math.min(c.width-1,Math.floor(u*c.width)),py=Math.min(c.height-1,Math.floor(v*c.height)),k=(py*c.width+px)*4;const raw=decodeHeight(pixels[k],pixels[k+1],pixels[k+2]);const h=this.flat||raw<=-32767?0:Math.max(0,raw);heights[j*(N+1)+i]=h;const geo=tileGeo(t.x+u,t.y+v,t.z),p=fromGeo(this.region,geo.lat,geo.lon);pos.push(p.x,h/10,p.y);uv.push(u,1-v);const color=new THREE.Color(h<1?0x254b65:h<150?0x52754b:h<700?0x76845a:h<2000?0x9b896b:0xb9b6ac);colors.push(color.r,color.g,color.b)}
- for(let j=0;j<N;j++)for(let i=0;i<N;i++){const a=j*(N+1)+i,b=a+1,c=a+N+1,d=c+1;indices.push(a,c,b,b,c,d)}
- const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geom.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geom.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geom.setIndex(indices);geom.computeVertexNormals();const mat=new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:1,polygonOffset:true,polygonOffsetFactor:-t.z,polygonOffsetUnits:-t.z});const mesh=new THREE.Mesh(geom,mat);mesh.renderOrder=t.z;try{const image=await loadMapImage(t.z,t.x,t.y,this.style,true);if(!signal.aborted){const texture=new THREE.Texture(image);texture.colorSpace=THREE.SRGBColorSpace;texture.needsUpdate=true;mat.map=texture;mat.vertexColors=false;mat.needsUpdate=true;}}catch{/* elevation colors remain available */}return{mesh,heights,tile:t,loadedAt:performance.now()}}
+  readonly group = new THREE.Group();
+  private entries = new Map<string, Entry>();
+  private pending = new Map<string, AbortController>();
+  private failed = new Map<string, number>();
+  private elevation = new Map<string, Promise<Float32Array>>(); // decoded 256² Terrarium tiles
+  private bounds = new Map<string, Bounds>();
+  private queue: TileId[] = [];
+  private roots: TileId[] = [];
+  private split = new Set<string>();
+  private desired = new Set<string>();
+  private drawn: string[] = [];
+  private drawDirty = true;
+  private generation = 0;
+  private last = -Infinity;
+  private region: Region;
+  private style: MapStyle = 'auto';
+  private quality = 1;
+  private full = false;
+  private flat = false;
+  private maxAnisotropy = 1;
+  private frustum = new THREE.Frustum();
+  private box = new THREE.Box3();
+  private matrix = new THREE.Matrix4();
+
+  constructor(region: Region) {
+    this.region = { ...region };
+  }
+  get loading() {
+    return this.pending.size + this.queue.length > 0;
+  }
+  setMaxAnisotropy(value: number) {
+    this.maxAnisotropy = Math.max(1, value);
+  }
+  setQuality(q: number) {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.last = -Infinity;
+    // Sharper (or cheaper) texture filtering applies to tiles already loaded too.
+    const a = this.anisotropy;
+    for (const e of this.entries.values()) {
+      const map = (e.mesh.material as THREE.MeshStandardMaterial).map;
+      if (map && map.anisotropy !== a) { map.anisotropy = a; map.needsUpdate = true; }
+    }
+  }
+  private get anisotropy() {
+    return Math.min(this.maxAnisotropy, terrainProfile(this.quality).anisotropy);
+  }
+  configure(full: boolean, flat: boolean) {
+    if (this.full === full && this.flat === flat) return;
+    this.full = full;
+    this.flat = flat;
+    this.reset(this.region);
+  }
+  reset(region: Region, style: MapStyle = this.style) {
+    this.style = style;
+    this.generation++;
+    for (const p of this.pending.values()) p.abort();
+    this.pending.clear();
+    for (const e of this.entries.values()) this.dispose(e);
+    this.entries.clear();
+    this.failed.clear();
+    this.elevation.clear();
+    this.bounds.clear();
+    this.split.clear();
+    this.desired.clear();
+    this.drawn = [];
+    this.queue = [];
+    this.region = { ...region };
+    this.roots = regionRoots(this.region);
+    this.last = -Infinity;
+  }
+  private dispose(e: Entry) {
+    this.group.remove(e.mesh);
+    e.mesh.geometry.dispose();
+    const mat = e.mesh.material as THREE.MeshStandardMaterial;
+    mat.map?.dispose();
+    mat.dispose();
+  }
+  private boundsOf(t: TileId) {
+    const k = tileKey(t);
+    let b = this.bounds.get(k);
+    if (!b) {
+      b = tileBounds(this.region, t);
+      if (this.bounds.size > 6000) this.bounds.clear();
+      this.bounds.set(k, b);
+    }
+    return b;
+  }
+
+  /** "Loaded X/Y": Y is the tile count this view needs, X counts up to it. */
+  get status() {
+    let loaded = 0;
+    for (const k of this.desired) if (this.entries.has(k)) loaded++;
+    return 'Loaded ' + loaded + '/' + this.desired.size + ' tiles' +
+      (this.loading ? ' • ' + (this.pending.size + this.queue.length) + ' loading' : '') +
+      (this.failed.size ? ' • ' + this.failed.size + ' unavailable' : '');
+  }
+  /** Optional diagnostics: what is actually resident and drawn. */
+  get stats() {
+    let textured = 0, maxZoom = 0, triangles = 0;
+    for (const e of this.entries.values()) if ((e.mesh.material as THREE.MeshStandardMaterial).map) textured++;
+    for (const k of this.drawn) {
+      const e = this.entries.get(k);
+      if (!e) continue;
+      maxZoom = Math.max(maxZoom, e.tile.z);
+      triangles += (e.mesh.geometry.index?.count ?? 0) / 3;
+    }
+    return {
+      drawn: this.drawn.length, resident: this.entries.size, maxZoom, triangles,
+      textureMB: (textured * 256 * 256 * 4 * 1.33) / 1048576,
+      metresPerPixel: maxZoom ? (40075016.686 * Math.cos((this.region.lat * Math.PI) / 180)) / (256 * 2 ** maxZoom) : 0,
+    };
+  }
+
+  /**
+   * Called every frame. Tile selection runs ~3×/s; fades and the drawn set
+   * update every frame. viewHeight is the canvas height in device pixels.
+   */
+  update(camera: THREE.PerspectiveCamera, viewHeight: number, now: number, aheadX: number, aheadZ: number) {
+    this.updateFades(now);
+    if (now - this.last >= 350) {
+      this.last = now;
+      this.select(camera, viewHeight, aheadX, aheadZ);
+      this.drawDirty = true;
+    }
+    if (this.drawDirty) this.refreshDrawn(now);
+  }
+
+  private select(camera: THREE.PerspectiveCamera, viewHeight: number, aheadX: number, aheadZ: number) {
+    const profile = terrainProfile(this.quality);
+    if (this.full) {
+      this.split = uniformSplits(this.region, this.roots, fullZoom(this.region, profile.fullBudget));
+    } else {
+      this.matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      this.frustum.setFromProjectionMatrix(this.matrix);
+      // Pixels covered by one world unit at distance 1.
+      const k = viewHeight / (2 * Math.tan((camera.fov * Math.PI) / 360));
+      const cam = camera.position, ahead = new THREE.Vector3(aheadX, cam.y, aheadZ);
+      const pixelsPerTile = 256 * profile.texelRatio;
+      this.split = selectSplits(this.roots, (t) => {
+        const b = this.boundsOf(t), top = this.maxHeightOf(t) / 10 + 5;
+        this.box.min.set(b.minX, 0, b.minY);
+        this.box.max.set(b.maxX, top, b.maxY);
+        const d = Math.max(1, this.box.distanceToPoint(cam));
+        let e = (b.size * k) / d / pixelsPerTile;
+        if (!this.frustum.intersectsBox(this.box)) e *= 0.3; // keep some detail for orbiting
+        const da = Math.max(1, this.box.distanceToPoint(ahead));
+        return Math.max(e, ((b.size * k) / da / pixelsPerTile) * 0.5); // preload ahead of the aircraft
+      }, this.roots.length + profile.lodBudget, MAX_ZOOM);
+    }
+    const wanted = desiredTiles(this.roots, this.split);
+    this.desired = new Set(wanted.map(tileKey));
+    const now = performance.now();
+    for (const [k, p] of this.pending) if (!this.desired.has(k)) { p.abort(); this.pending.delete(k); }
+    // Coarse tiles first so the view fills quickly, then refine.
+    this.queue = wanted
+      .filter((t) => { const k = tileKey(t); return !this.entries.has(k) && !this.pending.has(k) && (this.failed.get(k) ?? 0) < now; })
+      .sort((a, b) => a.z - b.z);
+    this.evict(profile);
+    this.pump();
+  }
+
+  private maxHeightOf(t: TileId) {
+    for (let p = t; p.z >= 0; p = parentOf(p)) {
+      const e = this.entries.get(tileKey(p));
+      if (e) return e.maxHeight;
+      if (p.z === 0) break;
+    }
+    return 300;
+  }
+
+  private evict(profile: { lodBudget: number; fullBudget: number }) {
+    const keep = Math.round((this.full ? profile.fullBudget : profile.lodBudget) * 1.2) + this.roots.length * 2 + 20;
+    if (this.entries.size <= keep) return;
+    const drawn = new Set(this.drawn);
+    const spare = [...this.entries.values()]
+      .filter((e) => { const k = tileKey(e.tile); return !this.desired.has(k) && !drawn.has(k); })
+      .sort((a, b) => a.usedAt - b.usedAt);
+    for (const e of spare.slice(0, this.entries.size - keep)) {
+      this.entries.delete(tileKey(e.tile));
+      this.dispose(e);
+    }
+  }
+
+  private refreshDrawn(now: number) {
+    this.drawDirty = false;
+    const next = drawnTiles(this.roots, this.split, (k) => this.entries.has(k));
+    const set = new Set(next);
+    for (const e of this.entries.values()) {
+      const k = tileKey(e.tile), on = set.has(k);
+      e.mesh.visible = on;
+      if (!on) continue;
+      e.usedAt = now;
+      if (e.shownAt < 0) this.beginFade(e, now);
+    }
+    for (const k of this.desired) { const e = this.entries.get(k); if (e) e.usedAt = now; }
+    this.drawn = next;
+  }
+
+  /** Start morphing a newly drawn tile from the nearest loaded ancestor. */
+  private beginFade(e: Entry, now: number) {
+    e.shownAt = now;
+    const mat = e.mesh.material as THREE.MeshStandardMaterial;
+    let a: Entry | undefined;
+    for (let p = e.tile; p.z > 0 && !a; ) { p = parentOf(p); a = this.entries.get(tileKey(p)); }
+    const parentY = e.mesh.geometry.getAttribute('parentY') as THREE.BufferAttribute;
+    const parentMap = (a?.mesh.material as THREE.MeshStandardMaterial | undefined)?.map;
+    if (!a || !mat.map || !parentMap) {
+      e.fade.mix.value = 1;
+      return;
+    }
+    // Sample the ancestor's height grid at each of this tile's vertices.
+    const f = 2 ** (e.tile.z - a.tile.z), ox = (e.tile.x % f) / f, oy = (e.tile.y % f) / f;
+    const uv = e.mesh.geometry.getAttribute('uv') as THREE.BufferAttribute;
+    const skirt = e.mesh.userData.skirt as number;
+    for (let i = 0; i < parentY.count; i++) {
+      const h = sampleGrid(a.heights, a.n, ox + uv.getX(i) / f, oy + (1 - uv.getY(i)) / f) / 10;
+      parentY.setX(i, i >= (e.n + 1) ** 2 ? h - skirt : h);
+    }
+    parentY.needsUpdate = true;
+    e.fade.parentMap.value = parentMap;
+    e.fade.parentScale.value = 1 / f;
+    e.fade.parentOffset.value.set(ox, 1 - oy - 1 / f);
+    e.fade.mix.value = 0;
+  }
+
+  private updateFades(now: number) {
+    for (const e of this.entries.values()) {
+      if (e.shownAt < 0 || e.fade.mix.value >= 1) continue;
+      e.fade.mix.value = Math.min(1, (now - e.shownAt) / FADE_MS);
+      if (e.fade.mix.value >= 1) {
+        // Done: stop depending on the ancestor's texture.
+        e.fade.parentMap.value = (e.mesh.material as THREE.MeshStandardMaterial).map;
+        e.fade.parentScale.value = 1;
+        e.fade.parentOffset.value.set(0, 0);
+      }
+    }
+  }
+
+  private pump() {
+    while (this.pending.size < MAX_REQUESTS && this.queue.length) {
+      const t = this.queue.shift()!, k = tileKey(t);
+      if (!this.desired.has(k) || this.pending.has(k) || this.entries.has(k)) continue;
+      const controller = new AbortController(), gen = this.generation;
+      this.pending.set(k, controller);
+      void this.load(t, controller.signal)
+        .then((e) => {
+          if (gen !== this.generation || controller.signal.aborted || this.entries.has(k)) { this.dispose(e); return; }
+          e.usedAt = performance.now();
+          this.entries.set(k, e);
+          this.failed.delete(k);
+          this.group.add(e.mesh);
+          this.drawDirty = true;
+        })
+        .catch(() => {
+          if (gen === this.generation && !controller.signal.aborted) this.failed.set(k, performance.now() + 30000);
+        })
+        .finally(() => {
+          if (this.pending.get(k) === controller) this.pending.delete(k);
+          if (gen === this.generation) this.pump();
+        });
+    }
+  }
+
+  /** Decoded 256×256 Terrarium heights (metres) for an elevation tile, cached. */
+  private elevationTile(t: TileId, signal: AbortSignal) {
+    const k = tileKey(t);
+    let p = this.elevation.get(k);
+    if (!p) {
+      p = (async () => {
+        const response = await fetch('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + k + '.png');
+        if (!response.ok) throw Error('Terrain unavailable');
+        const bitmap = await createImageBitmap(await response.blob());
+        const c = document.createElement('canvas');
+        c.width = c.height = 256;
+        const ctx = c.getContext('2d', { willReadFrequently: true })!;
+        ctx.drawImage(bitmap, 0, 0, 256, 256);
+        bitmap.close();
+        const px = ctx.getImageData(0, 0, 256, 256).data, out = new Float32Array(256 * 256);
+        for (let i = 0; i < out.length; i++) {
+          const h = decodeHeight(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+          out[i] = h <= -32767 ? 0 : Math.max(0, h); // sea level is the floor
+        }
+        return out;
+      })();
+      p.catch(() => this.elevation.delete(k));
+      this.elevation.set(k, p);
+      if (this.elevation.size > 96) this.elevation.delete(this.elevation.keys().next().value!);
+    }
+    return signal.aborted ? Promise.reject(Error('aborted')) : p;
+  }
+
+  private async load(t: TileId, signal: AbortSignal): Promise<Entry> {
+    // Deep tiles (beyond z15) reuse a cropped part of their z15 ancestor's elevation.
+    const n = t.z <= 9 ? 32 : t.z <= 11 ? 24 : 16; // vertex spacing stays ≤ ~2 km
+    const ez = Math.min(t.z, ELEVATION_MAX_ZOOM), ef = 2 ** (t.z - ez);
+    const eTile = { x: Math.floor(t.x / ef), y: Math.floor(t.y / ef), z: ez };
+    const grid = this.flat ? null : await this.elevationTile(eTile, signal);
+    const heights = new Float32Array((n + 1) ** 2);
+    const verts = (n + 1) ** 2, edge = 4 * n; // grid vertices + one skirt vertex per border vertex
+    const pos = new Float32Array((verts + edge) * 3), uv = new Float32Array((verts + edge) * 2);
+    const colors = new Float32Array((verts + edge) * 3), parentY = new Float32Array(verts + edge);
+    const color = new THREE.Color();
+    let maxHeight = 0;
+    for (let j = 0; j <= n; j++)
+      for (let i = 0; i <= n; i++) {
+        const u = i / n, v = j / n, idx = j * (n + 1) + i;
+        let h = 0;
+        if (grid) {
+          // Bilinear sample at the matching spot inside the elevation tile.
+          const eu = ((t.x % ef) + u) / ef, ev = ((t.y % ef) + v) / ef;
+          h = bilinear(grid, eu * 255, ev * 255);
+        }
+        heights[idx] = h;
+        maxHeight = Math.max(maxHeight, h);
+        const geo = tileGeo(t.x + u, t.y + v, t.z), p = fromGeo(this.region, geo.lat, geo.lon);
+        pos.set([p.x, h / 10, p.y], idx * 3);
+        uv.set([u, 1 - v], idx * 2);
+        parentY[idx] = h / 10;
+        color.setHex(h < 1 ? 0x254b65 : h < 150 ? 0x52754b : h < 700 ? 0x76845a : h < 2000 ? 0x9b896b : 0xb9b6ac);
+        colors.set([color.r, color.g, color.b], idx * 3);
+      }
+    // Skirts: short walls hanging under each edge hide hairline cracks where
+    // neighbouring tiles of different detail meet.
+    const b = tileBounds(this.region, t);
+    const skirt = Math.min(300, b.size * 0.03) + 3;
+    const border: number[] = [];
+    for (let i = 0; i < n; i++) border.push(i); // top, left→right
+    for (let j = 0; j < n; j++) border.push(j * (n + 1) + n); // right, top→bottom
+    for (let i = n; i > 0; i--) border.push(n * (n + 1) + i); // bottom, right→left
+    for (let j = n; j > 0; j--) border.push(j * (n + 1)); // left, bottom→top
+    border.forEach((src, s) => {
+      const dst = verts + s;
+      pos.set([pos[src * 3], pos[src * 3 + 1] - skirt, pos[src * 3 + 2]], dst * 3);
+      uv.set([uv[src * 2], uv[src * 2 + 1]], dst * 2);
+      colors.set([colors[src * 3], colors[src * 3 + 1], colors[src * 3 + 2]], dst * 3);
+      parentY[dst] = parentY[src] - skirt;
+    });
+    const indices: number[] = [];
+    for (let j = 0; j < n; j++)
+      for (let i = 0; i < n; i++) {
+        const a = j * (n + 1) + i, b2 = a + 1, c = a + n + 1, d = c + 1;
+        indices.push(a, c, b2, b2, c, d);
+      }
+    for (let s = 0; s < edge; s++) {
+      const a = border[s], b2 = border[(s + 1) % edge], sa = verts + s, sb = verts + ((s + 1) % edge);
+      indices.push(a, sa, b2, b2, sa, sb);
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geom.setAttribute('parentY', new THREE.BufferAttribute(parentY, 1));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+    geom.computeBoundingSphere();
+    const fade: Fade = {
+      mix: { value: 1 }, parentMap: { value: null }, parentOffset: { value: new THREE.Vector2() }, parentScale: { value: 1 },
+    };
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 1 });
+    morphShader(mat, fade);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.visible = false;
+    mesh.userData.skirt = skirt;
+    try {
+      const image = await loadMapImage(t.z, t.x, t.y, this.style, true);
+      if (!signal.aborted) {
+        const texture = new THREE.Texture(image);
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = this.anisotropy; // keeps ground sharp at low viewing angles
+        texture.needsUpdate = true;
+        mat.map = texture;
+        mat.vertexColors = false;
+        fade.parentMap.value = texture;
+      }
+    } catch {
+      /* elevation colours remain available */
+    }
+    if (signal.aborted) throw Error('aborted');
+    return { tile: t, mesh, n, heights, maxHeight, fade, shownAt: -1, usedAt: 0 };
+  }
+}
+
+function bilinear(grid: Float32Array, x: number, y: number) {
+  const x0 = Math.max(0, Math.min(255, Math.floor(x))), y0 = Math.max(0, Math.min(255, Math.floor(y)));
+  const x1 = Math.min(255, x0 + 1), y1 = Math.min(255, y0 + 1), fx = x - x0, fy = y - y0;
+  const a = grid[y0 * 256 + x0], b = grid[y0 * 256 + x1], c = grid[y1 * 256 + x0], d = grid[y1 * 256 + x1];
+  return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+}
+/** Bilinear sample of an (n+1)² height grid at u,v ∈ [0,1]. */
+function sampleGrid(h: Float32Array, n: number, u: number, v: number) {
+  const x = Math.max(0, Math.min(n, u * n)), y = Math.max(0, Math.min(n, v * n));
+  const x0 = Math.min(n - 1, Math.floor(x)), y0 = Math.min(n - 1, Math.floor(y)), fx = x - x0, fy = y - y0;
+  const r = n + 1, a = h[y0 * r + x0], b = h[y0 * r + x0 + 1], c = h[(y0 + 1) * r + x0], d = h[(y0 + 1) * r + x0 + 1];
+  return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 }
