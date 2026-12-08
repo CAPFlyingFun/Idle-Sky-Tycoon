@@ -24,3 +24,7 @@ assert.equal(mapTileURL(8,61,105),'https://services.arcgisonline.com/ArcGIS/rest
 
 import {placeLabel,overlaps,type LabelRect} from '../src/label-layout.ts';
 const occupied:LabelRect[]=[];for(let i=0;i<10;i++){const r=placeLabel(160,90,110,24,320,180,occupied);if(r){assert.ok(r.x>=0&&r.y>=0&&r.x+r.w<=320&&r.y+r.h<=180);assert.ok(!occupied.some(o=>overlaps(o,r)));occupied.push(r);}}assert.ok(occupied.length>1&&occupied.length<10);assert.ok(placeLabel(0,0,110,24,320,180,[],true));assert.equal(placeLabel(0,0,110,24,80,20,[]),null);console.log('Aircraft label layout passed');
+
+import {RollingFPS,AdaptiveQuality,qualityValue} from '../src/adaptive-quality.ts';
+const tally=new RollingFPS();let reading=tally.sample(0);for(let i=1;i<=300;i++)reading=tally.sample(i*5000/300);assert.equal(reading.ready,true);assert.ok(Math.abs(reading.fps-60)<1e-9);tally.reset();assert.equal(tally.sample(80000).ready,false);
+const adaptive=new AdaptiveQuality();for(let t=0;t<=5000;t+=250)adaptive.update(t,60,60,false,true,8,true);assert.equal(adaptive.quality,2);adaptive.update(5250,45,9,false,true,8,true);assert.equal(adaptive.emergency,true);assert.equal(adaptive.quality,1);for(let t=5500;t<=10750;t+=250)adaptive.update(t,20,20,false,true,8,true);assert.equal(adaptive.emergency,false);assert.equal(adaptive.quality,1);assert.equal(qualityValue(99),8);assert.equal(offlineIncome(66.2,0,3000,true).earned,0);assert.ok(Math.abs(offlineIncome(66.2,0,3000).earned-1.655)<1e-9);console.log('Rolling FPS, emergency recovery and update reload earnings passed');
