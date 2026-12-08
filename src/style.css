@@ -21,3 +21,38 @@
 #aircraft-markers:not(.selectable) .plane-marker{pointer-events:none}
 
 #performance-warning{position:absolute;left:8px;right:8px;bottom:8px;z-index:5;background:#3a2814ee;color:#ffe3a4;border:1px solid #e2aa53;border-radius:8px;padding:9px;font-size:12px;pointer-events:none}#performance-warning[hidden]{display:none}#max-quality{display:block;width:100%;padding:8px;background:#17233b;color:#e0e9fa;border:1px solid #354d70;border-radius:8px;font-size:16px}.operation-tools button:last-child{grid-column:span 2}
+/* v0.3.12 compact flight view: controls live inside the view, Fleet-first tabs */
+#viewport{height:52dvh;min-height:260px}
+.view-switch{position:absolute;top:8px;left:8px;z-index:4;display:flex;background:#0a1425e6;border:1px solid #354d70;border-radius:10px;padding:2px}
+.view-switch button{min-height:32px;padding:4px 11px;background:none;border:0;border-radius:8px;font-size:12px}
+.view-switch button.active{background:#263a58;color:#f3cc78;box-shadow:inset 0 0 0 1px #f3cc78}
+#fps{top:8px;right:8px}
+.hud{top:50px}
+.hud[hidden]{display:none}
+.zoom-tools{position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:4;display:flex;flex-direction:column;gap:6px}
+.zoom-tools button{width:42px;height:42px;min-height:0;padding:0;font-size:20px;line-height:1;background:#0a1425e6}
+.view-bar{position:absolute;left:8px;right:8px;bottom:8px;z-index:4;display:flex;gap:6px}
+.picker{flex:1;min-width:0;display:flex;align-items:center;background:#0a1425e6;border:1px solid #354d70;border-radius:10px}
+.picker button{background:none;border:0;min-width:42px;min-height:42px;padding:0}
+.picker span{flex:1;min-width:0;text-align:center;font-size:12px;font-weight:700;color:#e0e9fa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.view-bar>button{min-height:44px;padding:6px 12px;background:#0a1425e6}
+#tools-toggle{min-width:46px;font-size:18px}
+#tools-menu{position:absolute;right:8px;bottom:60px;z-index:6;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;width:min(270px,calc(100% - 16px));background:#0d1628f2;border:1px solid #354d70;border-radius:12px}
+#tools-menu[hidden]{display:none}
+#terrain-credit,#map-credit{bottom:60px}
+#performance-warning{bottom:60px}
+.hint{margin:6px 2px 0;font-size:11px;color:#8fa6c4}
+.earnings{text-align:right}
+#income{display:block;letter-spacing:0;color:#75dcd5;font-size:12px;font-variant-numeric:tabular-nums}
+nav{grid-template-columns:repeat(4,minmax(0,1fr))}
+.plane-card{background:#17233b;border:1px solid #2b4164;border-radius:11px;padding:10px 12px;margin-bottom:7px}
+.plane-card.active{border-color:#f3cc78}
+.plane-head{display:grid;grid-template-columns:1fr auto;gap:3px 8px;width:100%;min-height:0;padding:0;background:none;border:0;text-align:left;font-size:13px}
+.plane-head b{color:#e0e9fa}
+.plane-head .rate{color:#75dcd5;font-variant-numeric:tabular-nums}
+.plane-head small{grid-column:1/-1;color:#8fa6c4;font-weight:500}
+.alt-row,.up-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:9px}
+.up-row button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px}
+.up-row strong{color:#f3cc78}
+#buy-toggle{width:100%;margin:4px 0 9px}
+#aircraft-markers .plane-marker{pointer-events:none}
