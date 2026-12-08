@@ -11,3 +11,5 @@ console.log('World coordinates, upgrade isolation, migration and flight bounds p
 
 import {toGeo,fromGeo,regionWidth,normalizeRegion} from '../src/geography.ts';
 const region={lat:30.42,lon:-87.21,radiusMi:200};assert.ok(Math.abs(regionWidth(region)-64373.76)<1e-8);for(const [x,y] of [[0,0],[10000,10000],[-20000,5000],[0,-32000]]){const g=toGeo(region,x,y),p=fromGeo(region,g.lat,g.lon);assert.ok(Math.abs(p.x-x)<1e-6&&Math.abs(p.y-y)<1e-6);}assert.equal(normalizeRegion({...region,radiusMi:300}).radiusMi,200);console.log('Geographic projection round trips passed');
+
+const economy=new Sim();assert.ok(economy.add());const startingCash=economy.cash,rate=economy.income();for(let i=0;i<60;i++)economy.step();assert.ok(Math.abs(economy.cash-startingCash-rate/60)<1e-8);for(let i=60;i<3600;i++)economy.step();assert.ok(Math.abs(economy.cash-startingCash-rate)<1e-7);console.log('Fractional earnings: per-second and per-minute totals passed');
