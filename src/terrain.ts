@@ -17,16 +17,16 @@ export class Terrain {
  private wanted=new Set<string>();
  private queue:Tile[]=[];
  private generation=0;
- private last=0;
+ private last=-Infinity;
  private region:Region;
  constructor(region:Region){this.region={...region}}
- reset(region:Region){this.generation++;for(const p of this.pending.values())p.abort();this.pending.clear();for(const e of this.entries.values())this.dispose(e);this.entries.clear();this.failed.clear();this.wanted.clear();this.queue=[];this.region={...region};this.last=0;}
+ reset(region:Region){this.generation++;for(const p of this.pending.values())p.abort();this.pending.clear();for(const e of this.entries.values())this.dispose(e);this.entries.clear();this.failed.clear();this.wanted.clear();this.queue=[];this.region={...region};this.last=-Infinity;}
  private dispose(e:Entry){this.group.remove(e.mesh);e.mesh.geometry.dispose();(e.mesh.material as THREE.Material).dispose()}
  get status(){return this.entries.size+' terrain tiles • '+(this.pending.size+this.queue.length)+' loading'+(this.failed.size?' • '+this.failed.size+' unavailable':'')}
- update(x:number,y:number,distance:number,now:number){if(now-this.last<350)return;this.last=now;const radius=regionWidth(this.region)/2;const scale=Math.min(1,radius/Math.max(1,Math.hypot(x,y)));const g=toGeo(this.region,x*scale,y*scale);const z=distance>30000?7:distance>9000?9:distance>3000?10:12;const center=tileXY(g.lat,g.lon,z);const tiles:Tile[]=[];
+ update(x:number,y:number,distance:number,now:number){if(now-this.last<350)return;this.last=now;const radius=regionWidth(this.region)/2;const scale=Math.min(1,radius/Math.max(1,Math.hypot(x,y)));const g=toGeo(this.region,x*scale,y*scale);const z=distance>30000?Math.max(2,Math.min(7,Math.floor(Math.log2(40075016.686*Math.cos(this.region.lat*Math.PI/180)/(regionWidth(this.region)*10/3))))):distance>9000?9:distance>3000?10:12;const center=tileXY(g.lat,g.lon,z);const tiles:Tile[]=[];
  // Coarse region overview plus a 3x3 camera neighborhood. No unbounded tile requests.
- const overview=tileXY(this.region.lat,this.region.lon,7);
- for(const [zoom,c,reach] of [[7,overview,2],[z,center,1]] as const){for(let dy=-reach;dy<=reach;dy++)for(let dx=-reach;dx<=reach;dx++){const tx=wrappedX(Math.floor(c.x)+dx,zoom),ty=Math.floor(c.y)+dy;if(ty<0||ty>=2**zoom)continue;const key=tileKey(tx,ty,zoom);if(!tiles.some(t=>t.key===key))tiles.push({x:tx,y:ty,z:zoom,key});}}
+ const overviewZoom=Math.max(2,Math.min(7,Math.floor(Math.log2(40075016.686*Math.cos(this.region.lat*Math.PI/180)/(regionWidth(this.region)*10/3)))));const overview=tileXY(this.region.lat,this.region.lon,overviewZoom);
+ for(const [zoom,c,reach] of [[overviewZoom,overview,2],[Math.max(z,overviewZoom),center,1]] as const){for(let dy=-reach;dy<=reach;dy++)for(let dx=-reach;dx<=reach;dx++){const tx=wrappedX(Math.floor(c.x)+dx,zoom),ty=Math.floor(c.y)+dy;if(ty<0||ty>=2**zoom)continue;const key=tileKey(tx,ty,zoom);if(!tiles.some(t=>t.key===key))tiles.push({x:tx,y:ty,z:zoom,key});}}
  this.wanted=new Set(tiles.map(t=>t.key));
  for(const [key,e] of this.entries)if(!this.wanted.has(key)){this.dispose(e);this.entries.delete(key)}
  for(const [key,p] of this.pending)if(!this.wanted.has(key)){p.abort();this.pending.delete(key)}
