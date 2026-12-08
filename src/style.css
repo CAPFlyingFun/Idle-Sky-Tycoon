@@ -8,3 +8,5 @@
 #map-credit{position:absolute;bottom:3px;left:5px;right:5px;text-align:center;font-size:10px;background:#0a1425c9;color:#d4e4ee;pointer-events:none}#map-credit[hidden]{display:none}#welcome{background:#101a2e;color:#e0e9fa;border:1px solid #354d70;border-radius:16px;padding:24px;width:min(340px,90vw);text-align:center}#welcome::backdrop{background:#050b17b3}#welcome button{width:100%;margin-top:8px}#offline-total{font-size:30px}
 
 #map-style{width:100%;margin:6px 0 10px;padding:9px;font:16px system-ui;background:#17233b;border:1px solid #354d70;border-radius:8px;color:#e0e9fa}
+
+#update-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#173347;border:1px solid #62c9c8;border-radius:9px;padding:8px;margin-top:8px}#update-banner[hidden],#settings-update[hidden]{display:none}
